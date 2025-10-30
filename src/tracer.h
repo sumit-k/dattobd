@@ -14,6 +14,7 @@ struct request_queue;
 struct dattobd_info;
 struct snap_device;
 struct bio;
+struct dattobd_create_snap_device;
 
 //maximum number of clones per traced bio
 #define MAX_CLONES_PER_BIO 10
@@ -35,6 +36,11 @@ int tracer_setup_active_snap(struct snap_device *dev, unsigned int minor,
                              const char *bdev_path, const char *cow_path,
                              unsigned long fallocated_space,
                              unsigned long cache_size, snap_device_array_mut snap_devices);
+
+int tracer_setup_passthrough(struct snap_device *dev, 
+			     unsigned int minor, 
+			     const char *bdev_path, snap_device_array_mut snap_devices);
+
 
 int __tracer_setup_unverified(struct snap_device *dev, unsigned int minor,
                               const char *bdev_path, const char *cow_path,

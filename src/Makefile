@@ -3,6 +3,7 @@
 SRCS := $(notdir $(wildcard $M/*.c))
 MODULE_NAME := dattobd
 obj-m += $(MODULE_NAME).o
+
 $(MODULE_NAME)-y := $(SRCS:.c=.o)
 
 KERNELVERSION ?= $(shell uname -r)
@@ -15,14 +16,21 @@ FEATURE_TEST_BUILD_DIR := configure-tests/feature-tests/build
 default:
 	if [ ! -f kernel-config.h ] || tail -1 kernel-config.h | grep -qv '#endif'; then mkdir $(FEATURE_TEST_BUILD_DIR); ./genconfig.sh "$(KERNELVERSION)" "$(MFLAGS)"; fi;
 	$(MAKE) -C $(KDIR) M=$(PWD) modules
+	@echo "--- Building Userspace Tools ---"
+	$(CC) ../logger_ctl.c -o ../logger_ctl
+	$(CC) ../reader.c -o ../reader
 
 clean:
 	$(MAKE) -C $(KDIR) M=$(PWD) clean
 	$(RM) kernel-config.h
 	$(RM) -r $(FEATURE_TEST_BUILD_DIR)
+	@echo "--- Cleaning Userspace Tools ---"
+	$(RM) ../logger_ctl ../reader
 
 install: default
 	$(MAKE) -C $(KDIR) M=$(PWD) modules_install
 
 uninstall:
 	$(RM) /lib/modules/$(KERNELVERSION)/$(INSTALL_MOD_DIR)/dattobd.ko
+
+

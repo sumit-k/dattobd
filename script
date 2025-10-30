@@ -1,0 +1,13 @@
+#Start the reader before running this script 
+#sudo ./reader /dev/dattobd_log_ctl 
+
+
+device="/dev/sdb"
+
+dd if=/dev/urandom of=./file1 bs=512 count=1
+cksum ./file1
+dd if=./file1 of=$device oflag=direct bs=512 count=1 seek=200
+dmesg | grep cksum 
+
+dd if=$device of=./file2 iflag=direct bs=512 count=1 skip=200
+cksum ./file2

@@ -19,6 +19,7 @@
 #define SNAPSHOT 0
 #define ACTIVE 1
 #define UNVERIFIED 2
+#define PASSTHROUGH_LOGGING 3
 
 #ifdef USE_BDOPS_SUBMIT_BIO
 struct tracing_ops {

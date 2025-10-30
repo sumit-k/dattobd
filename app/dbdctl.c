@@ -17,6 +17,7 @@
 static void print_help(int status){
 	printf("Usage:\n");
 	printf("\tdbdctl setup-snapshot [-c <cache size>] [-f fallocate] <block device> <cow file> <minor>\n");
+	printf("\tdbdctl setup-passthrough <block device> <minor>\n");
 	printf("\tdbdctl reload-snapshot [-c <cache size>] <block device> <cow file> <minor>\n");
 	printf("\tdbdctl reload-incremental [-c <cache size>] <block device> <cow file> <minor>\n");
 	printf("\tdbdctl destroy <minor>\n");
@@ -157,6 +158,34 @@ error:
 	print_help(-1);
 	return 0;
 }
+
+static int handle_setup_passthrough(int argc, char **argv)
+{
+	int ret;
+	unsigned int minor;
+	char *bdev;
+
+	// This command takes exactly 2 arguments: the block device and the minor.
+	if (argc != 2) {
+		printf ("argc : %d\n", argc);
+		printf ("argv : %s  %s\n", argv[0], argv[1]);
+		errno = EINVAL;
+		goto error;
+	}
+
+	bdev = argv[0];
+	ret = parse_ui(argv[1], &minor);
+	if (ret) goto error;
+
+	// This new function must be added to libdattobd.c/h
+	return dattobd_setup_passthrough(minor, bdev);
+
+error:
+	perror("error interpreting setup passthrough parameters");
+	print_help(-1);
+	return 0; // Original code returns 0 on error after printing help
+}
+
 
 static int handle_reload_snap(int argc, char **argv){
 	int ret, c;
@@ -427,6 +456,7 @@ int main(int argc, char **argv){
 	else if(!strcmp(argv[1], "reconfigure")) ret = handle_reconfigure(argc - 1, argv + 1);
 	else if(!strcmp(argv[1], "expand-cow-file")) ret = handle_expand_cow_file(argc - 1, argv + 1);
 	else if(!strcmp(argv[1], "reconfigure-auto-expand")) ret = handle_reconfigure_auto_expand(argc - 1, argv + 1);
+	else if(!strcmp(argv[1], "setup-passthrough")) ret = handle_setup_passthrough(argc - 2, argv + 2);
 	else if(!strcmp(argv[1], "help")) print_help(0);
 	else print_help(-1);
 

@@ -9,6 +9,35 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 #include "libdattobd.h"
+#include <string.h>
+#include <stdio.h>
+
+int dattobd_setup_passthrough(unsigned int minor, char *bdev)
+{
+	struct dattobd_create_snap_device ds;
+	int fd, ret;
+
+	fd = open("/dev/datto-ctl", O_RDWR);
+	if (fd < 0)
+		return -errno;
+
+	memset(&ds, 0, sizeof(ds));
+	ds.minor = minor;
+	//strncpy(ds.bdev, bdev, sizeof(ds.bdev) - 1);
+	//ds.bdev[sizeof(ds.bdev) - 1] = '\0';
+	/* cow path is not used in this mode, so it's left empty */
+
+	ds.bdev = bdev;
+
+	printf("Calling the IOCTL_SETUP_PASSTHROUGH\n");
+	ret = ioctl(fd, IOCTL_SETUP_PASSTHROUGH, &ds);
+	if (ret < 0)
+		ret = -errno;
+
+	close(fd);
+	return ret;
+}
+
 
 int dattobd_setup_snapshot(unsigned int minor, char *bdev, char *cow, unsigned long fallocated_space, unsigned long cache_size){
 	int fd, ret;

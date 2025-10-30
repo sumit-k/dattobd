@@ -31,6 +31,18 @@
 #endif
 
 
+
+#include <linux/timekeeping.h>
+#include <linux/crc32c.h>
+#include "logger_engine.h" // Use the modular logger engine
+
+// These are defined in our new logger_engine.c file.
+extern char *log_buffer;
+extern spinlock_t buffer_lock;
+extern u64 commit_offset;
+extern atomic64_t io_seq_counter;
+
+
 // Helpers to get/set either the make_request_fn or the submit_bio function
 // pointers in a block device.
 static inline BIO_REQUEST_CALLBACK_FN *dattobd_get_bd_fn(
@@ -124,9 +136,11 @@ static int snap_trace_bio(struct snap_device *dev, struct bio *bio)
         sector_t start_sect, end_sect;
         unsigned int bytes, pages;
 
+	LOG_ERROR(0, "START of snap_trace_bio");
         // if we don't need to cow this bio just call the real mrf normally
-        if (!bio_needs_cow(bio, dev->sd_cow_inode) || tracer_read_fail_state(dev))
+        if (1 || !bio_needs_cow(bio, dev->sd_cow_inode) || tracer_read_fail_state(dev))
         {
+		LOG_ERROR(0, "Calling SUBMIT_BIO_REAL");
 #ifdef HAVE_NONVOID_SUBMIT_BIO_1
                 return SUBMIT_BIO_REAL(dev, bio);
 #else
@@ -135,6 +149,7 @@ static int snap_trace_bio(struct snap_device *dev, struct bio *bio)
 #endif
         }
 
+	LOG_ERROR(0, "Not expected trace to come here in snap_trace_bio");
         // the cow manager works in 4096 byte blocks, so read clones must also
         // be 4096 byte aligned
         start_sect = ROUND_DOWN(bio_sector(bio) - dev->sd_sect_off,
@@ -363,8 +378,8 @@ static int file_is_on_bdev(const struct dattobd_mutable_file *dfilp, struct bloc
         int ret = 0;
 
         if (sb) {
-                LOG_DEBUG("file_is_on_bdev() if(sb)");
-                LOG_DEBUG("sb name:%s, file->sb name:%s", sb->s_root->d_name.name, sb_file->s_root->d_name.name);
+                LOG_ERROR(0, "file_is_on_bdev() if(sb)");
+                LOG_ERROR(0, "sb name:%s, file->sb name:%s", sb->s_root->d_name.name, sb_file->s_root->d_name.name);
                 ret = (dfilp->mnt->mnt_sb == sb);
                 dattobd_drop_super(sb);
         }
@@ -418,7 +433,7 @@ static void minor_range_include(unsigned int minor)
  */
 static void __tracer_init(struct snap_device *dev)
 {
-        LOG_DEBUG("initializing tracer");
+        LOG_ERROR(0, "initializing tracer");
         atomic_set(&dev->sd_fail_code, 0);
         atomic_set(&dev->sd_active, 0);
         bio_queue_init(&dev->sd_cow_bios);
@@ -442,7 +457,7 @@ int tracer_alloc(struct snap_device **dev_ptr)
         struct snap_device *dev;
 
         // allocate struct
-        LOG_DEBUG("allocating device struct");
+        LOG_ERROR(0, "allocating device struct");
         dev = kzalloc(sizeof(struct snap_device), GFP_KERNEL);
         if (!dev) {
                 ret = -ENOMEM;
@@ -489,7 +504,7 @@ static int __tracer_destroy_cow(struct snap_device *dev, int close_method)
         dev->sd_cache_size = 0;
 
         if (dev->sd_cow) {
-                LOG_DEBUG("destroying cow manager");
+                LOG_ERROR(0, "destroying cow manager");
 
                 if (close_method == 0) {
                         cow_free(dev->sd_cow);
@@ -504,13 +519,13 @@ static int __tracer_destroy_cow(struct snap_device *dev, int close_method)
         }
 
         if (close_method != 2 && dev->sd_cow_extents) {
-		LOG_DEBUG("destroying cow file extents");
+		LOG_ERROR(0, "destroying cow file extents");
 		kfree(dev->sd_cow_extents);
 		dev->sd_cow_extents = NULL;
 		dev->sd_cow_ext_cnt = 0;
 		dev->sd_cow_inode = NULL;
 	} else {
-		LOG_DEBUG("preserving cow file extents");
+		LOG_ERROR(0, "preserving cow file extents");
 	}
 
         dev->sd_falloc_size = 0;
@@ -554,13 +569,13 @@ static int __tracer_setup_cow(struct snap_device *dev,
  #ifdef HAVE_BDEVNAME       
         char bdev_name[BDEVNAME_SIZE];
         bdevname(bdev, bdev_name);  
-        LOG_DEBUG("bdevname %s, cow_path: %s", bdev_name, cow_path);
+        LOG_ERROR(0, "bdevname %s, cow_path: %s", bdev_name, cow_path);
 #else
-         LOG_DEBUG("bdevname %pg, cow_path: %s", bdev, cow_path);
+         LOG_ERROR(0, "bdevname %pg, cow_path: %s", bdev, cow_path);
 #endif
         if (open_method == 3) {
                 // reopen the cow manager
-                LOG_DEBUG("reopening the cow manager with file '%s'", cow_path);
+                LOG_ERROR(0, "reopening the cow manager with file '%s'", cow_path);
                 ret = cow_reopen(dev->sd_cow, cow_path);
                 if (ret)
                         goto error;
@@ -587,7 +602,7 @@ static int __tracer_setup_cow(struct snap_device *dev,
                         }
 
                         // create and open the cow manager
-                        LOG_DEBUG("creating cow manager");
+                        LOG_ERROR(0,"creating cow manager");
                         ret = cow_init(dev, cow_path, SECTOR_TO_BLOCK(size),
                                        COW_SECTION_SIZE, dev->sd_cache_size,
                                        max_file_size, uuid, seqid,
@@ -596,7 +611,7 @@ static int __tracer_setup_cow(struct snap_device *dev,
                                 goto error;
                 } else {
                         // reload the cow manager
-                        LOG_DEBUG("reloading cow manager");
+                        LOG_ERROR(0,"reloading cow manager");
                         ret = cow_reload(cow_path, SECTOR_TO_BLOCK(size),
                                          COW_SECTION_SIZE, dev->sd_cache_size,
                                          (open_method == 2), &dev->sd_cow);
@@ -620,7 +635,7 @@ static int __tracer_setup_cow(struct snap_device *dev,
         }
 
         // find the cow file's inode number
-        LOG_DEBUG("finding cow file inode");
+        LOG_ERROR(0,"finding cow file inode");
         dev->sd_cow_inode = dev->sd_cow->dfilp->inode;
 
         return 0;
@@ -643,13 +658,13 @@ static void __tracer_destroy_base_dev(struct snap_device *dev)
         dev->sd_sect_off = 0;
 
         if (dev->sd_bdev_path) {
-                LOG_DEBUG("freeing base block device path");
+                LOG_ERROR(0,"freeing base block device path");
                 kfree(dev->sd_bdev_path);
                 dev->sd_bdev_path = NULL;
         }
 
         if (dev->sd_base_dev) {
-                LOG_DEBUG("freeing base block device");
+                LOG_ERROR(0,"freeing base block device");
                 dattobd_blkdev_put(dev->sd_base_dev);
                 dev->sd_base_dev = NULL;
         }
@@ -672,7 +687,7 @@ static int __tracer_setup_base_dev(struct snap_device *dev,
         int ret;
 
         // open the base block device
-        LOG_DEBUG("ENTER __tracer_setup_base_dev");
+        LOG_ERROR(0,"ENTER __tracer_setup_base_dev");
         dev->sd_base_dev = dattobd_blkdev_by_path(bdev_path, FMODE_READ, NULL);
         if (IS_ERR(dev->sd_base_dev)) {
                 ret = PTR_ERR(dev->sd_base_dev);
@@ -686,7 +701,7 @@ static int __tracer_setup_base_dev(struct snap_device *dev,
         }
 
         // check block device is not already being traced
-        LOG_DEBUG("checking block device is not already being traced");
+        LOG_ERROR(0,"checking block device is not already being traced");
         if (bdev_is_already_traced(dev->sd_base_dev->bdev, snap_devices)) {
                 ret = -EINVAL;
                 LOG_ERROR(ret, "block device is already being traced");
@@ -694,13 +709,13 @@ static int __tracer_setup_base_dev(struct snap_device *dev,
         }
 
         // fetch the absolute pathname for the base device
-        LOG_DEBUG("fetching the absolute pathname for the base device");
+        LOG_ERROR(0,"fetching the absolute pathname for the base device");
         ret = pathname_to_absolute(bdev_path, &dev->sd_bdev_path, NULL);
         if (ret)
                 goto error;
 
         // check if device represents a partition, calculate size and offset
-        LOG_DEBUG("calculating block device size and offset");
+        LOG_ERROR(0,"calculating block device size and offset");
         if (bdev_whole(dev->sd_base_dev->bdev) != dev->sd_base_dev->bdev) {
                 dev->sd_sect_off = get_start_sect(dev->sd_base_dev->bdev);
                 dev->sd_size = dattobd_bdev_size(dev->sd_base_dev->bdev);
@@ -709,7 +724,7 @@ static int __tracer_setup_base_dev(struct snap_device *dev,
                 dev->sd_size = get_capacity(dev->sd_base_dev->bdev->bd_disk);
         }
 
-        LOG_DEBUG("bdev size = %llu, offset = %llu",
+        LOG_ERROR(0,"bdev size = %llu, offset = %llu",
                   (unsigned long long)dev->sd_size,
                   (unsigned long long)dev->sd_sect_off);
 
@@ -818,7 +833,7 @@ static void __tracer_copy_cow(const struct snap_device *src,
 static void __tracer_destroy_cow_path(struct snap_device *dev)
 {
         if (dev->sd_cow_path) {
-                LOG_DEBUG("freeing cow path");
+                LOG_ERROR(0,"freeing cow path");
                 kfree(dev->sd_cow_path);
                 dev->sd_cow_path = NULL;
         }
@@ -840,7 +855,7 @@ static int __tracer_setup_cow_path(struct snap_device *dev,
         int ret;
 
         // get the pathname of the cow file (relative to the mountpoint)
-        LOG_DEBUG("getting relative pathname of cow file");
+        LOG_ERROR(0,"getting relative pathname of cow file");
         ret = dentry_get_relative_pathname(cow_dfile->dentry,
                                            &dev->sd_cow_path, NULL);
         if (ret)
@@ -880,7 +895,7 @@ static void __tracer_bioset_exit(struct snap_device *dev)
 #ifndef HAVE_BIOSET_INIT
         //#if LINUX_VERSION_CODE < KERNEL_VERSION(4,18,0)
         if (dev->sd_bioset) {
-                LOG_DEBUG("freeing bio set");
+                LOG_ERROR(0,"freeing bio set");
                 bioset_free(dev->sd_bioset);
                 dev->sd_bioset = NULL;
         }
@@ -896,15 +911,15 @@ static void __tracer_bioset_exit(struct snap_device *dev)
  */
 static void __tracer_destroy_snap(struct snap_device *dev)
 {
-        LOG_DEBUG("tracer_destroy_snap");
+        LOG_ERROR(0,"tracer_destroy_snap");
         if (dev->sd_mrf_thread) {
-                LOG_DEBUG("stopping mrf thread");
+                LOG_ERROR(0,"stopping mrf thread");
                 kthread_stop(dev->sd_mrf_thread);
                 dev->sd_mrf_thread = NULL;
         }
 
         if (dev->sd_gd) {
-                LOG_DEBUG("freeing gendisk");
+                LOG_ERROR(0,"freeing gendisk");
 #ifdef GENHD_FL_UP
                 if (dev->sd_gd->flags & GENHD_FL_UP)
 #else
@@ -916,7 +931,7 @@ static void __tracer_destroy_snap(struct snap_device *dev)
         }
 
         if (dev->sd_queue) {
-                LOG_DEBUG("freeing request queue");
+                LOG_ERROR(0,"freeing request queue");
 #ifdef HAVE_BLK_CLEANUP_QUEUE
                 blk_cleanup_queue(dev->sd_queue);
 #else
@@ -982,7 +997,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
         }
 
         // allocate a gendisk struct
-        LOG_DEBUG("allocating gendisk");
+        LOG_ERROR(0,"allocating gendisk");
 
 #if defined HAVE_BLK_ALLOC_DISK
         dev->sd_gd = blk_alloc_disk(NUMA_NO_NODE);
@@ -998,7 +1013,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
                 goto error;
         }
 
-        LOG_DEBUG("allocating queue");
+        LOG_ERROR(0,"allocating queue");
 #if defined HAVE_BDOPS_SUBMIT_BIO
 
 #if (defined HAVE_BLK_ALLOC_DISK) || (defined HAVE_BLK_ALLOC_DISK_2)
@@ -1017,7 +1032,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
         dev->sd_queue = blk_alloc_queue(GFP_KERNEL);
 
         if(dev->sd_queue != NULL){
-                LOG_DEBUG("setting up make request function");
+                LOG_ERROR(0,"setting up make request function");
                 blk_queue_make_request(dev->sd_queue, snap_mrf);
         }
 #endif /*HAVE_BLK_ALLOC_QUEUE_2*/
@@ -1034,7 +1049,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
         set_bit(GD_OWNS_QUEUE, &dev->sd_gd->state);
 #endif
         // give our request queue the same properties as the base device's
-        LOG_DEBUG("setting queue limits");
+        LOG_ERROR(0,"setting queue limits");
         blk_set_stacking_limits(&dev->sd_queue->limits);
         dattobd_bdev_stack_limits(dev->sd_queue, bdev, 0);
 
@@ -1045,7 +1060,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
 #endif
 
         // initialize gendisk and request queue values
-        LOG_DEBUG("initializing gendisk");
+        LOG_ERROR(0,"initializing gendisk");
         dev->sd_queue->queuedata = dev;
         dev->sd_gd->private_data = dev;
         dev->sd_gd->major = major;
@@ -1055,11 +1070,11 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
         dev->sd_gd->queue = dev->sd_queue;
 
         // name our gendisk
-        LOG_DEBUG("naming gendisk");
+        LOG_ERROR(0,"naming gendisk");
         snprintf(dev->sd_gd->disk_name, 32, SNAP_DEVICE_NAME, minor);
 
         // set the capacity of our gendisk
-        LOG_DEBUG("block device size: %llu", (unsigned long long)size);
+        LOG_ERROR(0,"block device size: %llu", (unsigned long long)size);
         set_capacity(dev->sd_gd, size);
 
 #ifdef HAVE_GENHD_FL_NO_PART_SCAN
@@ -1079,7 +1094,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
         atomic64_set(&dev->sd_submitted_cnt, 0);
         atomic64_set(&dev->sd_received_cnt, 0);
 
-        LOG_DEBUG("starting mrf kernel thread");
+        LOG_ERROR(0,"starting mrf kernel thread");
         dev->sd_mrf_thread = kthread_run(snap_mrf_thread, dev,
                                          SNAP_MRF_THREAD_NAME_FMT, minor);
         if (IS_ERR(dev->sd_mrf_thread)) {
@@ -1090,7 +1105,7 @@ static int __tracer_setup_snap(struct snap_device *dev, unsigned int minor,
         }
 
         // register gendisk with the kernel
-        LOG_DEBUG("adding disk");
+        LOG_ERROR(0,"adding disk");
  #ifdef HAVE_NONVOID_ADD_DISK   
         ret = add_disk(dev->sd_gd);
         if (ret)
@@ -1117,7 +1132,7 @@ error:
 static void __tracer_destroy_cow_thread(struct snap_device *dev)
 {
         if (dev->sd_cow_thread) {
-                LOG_DEBUG("stopping cow thread");
+                LOG_ERROR(0,"stopping cow thread");
                 kthread_stop(dev->sd_cow_thread);
                 dev->sd_cow_thread = NULL;
         }
@@ -1140,7 +1155,7 @@ static int __tracer_setup_cow_thread(struct snap_device *dev,
 {
         int ret;
 
-        LOG_DEBUG("creating kernel cow thread");
+        LOG_ERROR(0,"creating kernel cow thread");
         if (is_snap)
                 dev->sd_cow_thread = kthread_create(
                         snap_cow_thread, dev, SNAP_COW_THREAD_NAME_FMT, minor);
@@ -1176,9 +1191,9 @@ static int __try_freeze_bdev(struct block_device* bdev, struct super_block** sb)
 
                 // freeze and sync block device
 #ifdef HAVE_BDEVNAME                
-                LOG_DEBUG("freezing '%s'", bdev_name);
+                LOG_ERROR(0,"freezing '%s'", bdev_name);
 #else 
-                LOG_DEBUG("freezing '%pg'", bdev);         
+                LOG_ERROR(0,"freezing '%pg'", bdev);         
 #endif                
 #ifdef HAVE_FREEZE_SB
                 // #if LINUX_VERSION_CODE < KERNEL_VERSION(5,11,0)
@@ -1226,7 +1241,7 @@ static int __try_freeze_bdev(struct block_device* bdev, struct super_block** sb)
         }
         else {
 #ifdef HAVE_BDEVNAME  
-                LOG_WARN(
+                LOG_ERROR(-ENOENT, 
                         "warning: no super found for device '%s', "
                         "unable to freeze it",
                         bdev_name);
@@ -1246,9 +1261,9 @@ static int __try_thaw_bdev(struct block_device* bdev, struct super_block* sb){
 #endif     
         // thaw the block device
 #ifdef HAVE_BDEVNAME      
-        LOG_DEBUG("thawing '%s'", bdev_name);
+        LOG_ERROR(0,"thawing '%s'", bdev_name);
 #else
-        LOG_DEBUG("thawing '%pg'", bdev);
+        LOG_ERROR(0,"thawing '%pg'", bdev);
 #endif                
 #ifdef HAVE_THAW_BDEV_INT
         ret = thaw_bdev(bdev, sb);
@@ -1314,9 +1329,11 @@ static int __tracer_transition_tracing(
 
         // we do not allow freeze to fail during starting tracing
         // we allow freeze to fail in case of finishing tracing and device is in fail condition
+	//
         ret = __try_freeze_bdev(bdev, &sb);
         if(ret != 0 && start_tracing){
-                return ret;
+                //return ret;
+		LOG_ERROR(0, "ERROR in freeze");
         }
         if(ret != 0 && !start_tracing && tracer_read_fail_state(dev) == 0){
                 return ret;
@@ -1324,7 +1341,7 @@ static int __tracer_transition_tracing(
         freezed = (ret == 0);
         smp_wmb();
         if(start_tracing){
-                LOG_DEBUG("starting tracing");
+                LOG_ERROR(0,"starting tracing");
                 *dev_ptr = dev;
                 smp_wmb();
 #ifndef USE_BDOPS_SUBMIT_BIO
@@ -1344,7 +1361,7 @@ static int __tracer_transition_tracing(
 #endif
                 atomic_inc(&(*dev_ptr)->sd_active);
         } else {
-                LOG_DEBUG("ending tracing");
+                LOG_ERROR(0,"ending tracing");
                 atomic_dec(&(*dev_ptr)->sd_active);
 #ifndef USE_BDOPS_SUBMIT_BIO
                 new_bio_tracking_ptr = mrf_put(bdev->bd_disk);
@@ -1394,6 +1411,16 @@ static asmlinkage MRF_RETURN_TYPE tracing_fn(struct bio *bio)
 static MRF_RETURN_TYPE tracing_fn(struct request_queue *q, struct bio *bio)
 #endif
 {
+
+	if (bio_op(bio) == REQ_OP_WRITE) {
+		LOG_ERROR(0, "WRITE operation After logger_log_write in tracing_fn");
+		logger_log_write(bio);
+		LOG_ERROR(0, "WRITE After logger_log_write in tracing_fn");
+	} else {
+		LOG_ERROR(0, "READ operation by pass");
+	}
+
+
         int i, ret = 0;
         struct snap_device *dev = NULL;
         make_request_fn* orig_fn = NULL;
@@ -1403,28 +1430,38 @@ static MRF_RETURN_TYPE tracing_fn(struct request_queue *q, struct bio *bio)
         smp_rmb();
         tracer_for_each(dev, i)
         {
-                if (!tracer_is_bio_for_dev(dev, bio)) continue;
+                if (!tracer_is_bio_for_dev(dev, bio)) {
+			continue;
+		}
+
                 // If we get here, then we know this is a device we're managing
                 // and the current bio belongs to said device.
-                orig_fn=dev->sd_orig_request_fn;
+
+                orig_fn = dev->sd_orig_request_fn;
+		LOG_ERROR(0, "tracing_fun stage 1 : %p", (void *)orig_fn);
                 if (dattobd_bio_op_flagged(bio, DATTOBD_PASSTHROUGH))
                 {
+			LOG_ERROR(0, "tracing_fun stage 1.1");
                         dattobd_bio_op_clear_flag(bio, DATTOBD_PASSTHROUGH);
                 }
                 else
                 {
+			LOG_ERROR(0, "tracing_fun stage 1.2");
                         if (tracer_should_trace_bio(dev, bio))
                         {
-                                if (test_bit(SNAPSHOT, &dev->sd_state))
+                                if (test_bit(SNAPSHOT, &dev->sd_state)) {
+					LOG_ERROR(0, "calling snap_trace_bio");
                                         ret = snap_trace_bio(dev, bio);
-                                else
+                                 } else { 
                                         ret = inc_trace_bio(dev, bio);
+				}
                                 goto out;
                         }
                 } 
         } // tracer_for_each(dev, i)
 
 #ifdef USE_BDOPS_SUBMIT_BIO
+	LOG_ERROR(0, "tracing_fun stage 2");
         if(unlikely(orig_fn == NULL)){
                 tracer_for_each(dev, i){
                         if(!tracer_is_bio_for_dev_only_queue(dev, bio)) continue;
@@ -1434,29 +1471,38 @@ static MRF_RETURN_TYPE tracing_fn(struct request_queue *q, struct bio *bio)
                 }
         }
         if(orig_fn){
+		LOG_ERROR(0, "tracing_fun stage 3");
                 orig_fn(bio);
         }
         else if(dattobd_bio_bi_disk(bio)->fops->submit_bio){
+		LOG_ERROR(0, "tracing_fun stage 4");
                 if(dattobd_bio_bi_disk(bio)->fops->submit_bio == tracing_fn){
+			LOG_ERROR(0, "tracing_fun stage 4.1");
                         dattobd_snap_null_mrf(bio); 
+			LOG_ERROR(0, "tracing_fun stage 4.2");
                 }else{
+			LOG_ERROR(0, "tracing_fun stage 4.3");
                         dattobd_bio_bi_disk(bio)->fops->submit_bio(bio);
                 }
         }
         else{
+		LOG_ERROR(0, "tracing_fun stage 4.4");
                 submit_bio_noacct( bio);
         }
 #else
+	LOG_ERROR(0, "tracing_fun stage 4.5");
         tracer_for_each(dev, i){
 		if(!tracer_is_bio_for_dev_only_queue(dev, bio)) continue;
+		LOG_ERROR(0, "tracing_fun stage 4.6");
                 ret = SUBMIT_BIO_REAL(dev, bio);
                 goto out;
         }
-	LOG_WARN("caught bio without original mrf to pass!");
+	LOG_ERROR(0, "caught bio without original mrf to pass!");
 #endif
 
 out:
-		put_snap_device_array_nolock(snap_devices);
+	LOG_ERROR(0, "tracing_fun stage 5");
+	put_snap_device_array_nolock(snap_devices);
         MRF_RETURN(ret);
 }
 
@@ -1487,7 +1533,7 @@ static int dattobd_find_orig_mrf(struct block_device *bdev,
                 // Linux version 5.8
                 if (!orig_mrf){
                         orig_mrf = dattobd_null_mrf;
-                        LOG_DEBUG(
+                        LOG_ERROR(0,
                             "original mrf is empty, set to dattobd_null_mrf");
                 }
 #endif
@@ -1512,16 +1558,17 @@ static int find_orig_bdops(struct block_device *bdev, struct block_device_operat
 	struct snap_device *dev;
 	struct block_device_operations *orig_ops = dattobd_get_bd_ops(bdev);
 	make_request_fn *orig_mrf = orig_ops->submit_bio;
-        LOG_DEBUG("ENTER find_orig_bdops");
+        LOG_ERROR(0,"ENTER find_orig_bdops");
         *trops=NULL;
 
         if(orig_mrf != tracing_fn){
+        	LOG_ERROR(0,"ENTER find_orig_bdops stage 1");
                 if(!orig_mrf){
-                        LOG_DEBUG("original mrf is empty, setting it to dattobd_snap_null_mrf");
+                        LOG_ERROR(0,"original mrf is empty, setting it to dattobd_snap_null_mrf");
                         //in the future change this to mq interface
                         orig_mrf=dattobd_snap_null_mrf;
                 }else{
-                        LOG_DEBUG("original mrf is not empt orig_mrf= %p, orig ops=%p", orig_mrf, orig_ops);
+                        LOG_ERROR(0,"original mrf is not empt orig_mrf= %p, orig ops=%p", orig_mrf, orig_ops);
                 }
 
                 *ops=orig_ops;
@@ -1529,16 +1576,21 @@ static int find_orig_bdops(struct block_device *bdev, struct block_device_operat
                 return 0;
 
         }else{
-                LOG_DEBUG("original make request function is already replaced with tracing_fn");
+                LOG_ERROR(0,"original make request function is already replaced with tracing_fn");
         }
 
+        LOG_ERROR(0,"find_orig_bdops stage 2");
         tracer_for_each(dev, i){
-		if(!dev || test_bit(UNVERIFIED, &dev->sd_state)) continue;
+		if(!dev || test_bit(UNVERIFIED, &dev->sd_state)) {
+        		LOG_ERROR(0,"find_orig_bdops stage 3");
+			continue;
+		}
+        	LOG_ERROR(0,"find_orig_bdops stage 4");
 		if(orig_ops == dattobd_get_bd_ops(dev->sd_base_dev->bdev)){
 			*ops = dev->bd_ops;
 			*mrf = dev->sd_orig_request_fn;
                         *trops=tracing_ops_get(dev->sd_tracing_ops);
-                        LOG_DEBUG("found already tracked device with the same original bd_ops");
+                        LOG_ERROR(0,"found already tracked device with the same original bd_ops");
 			return 0;
 		}
 	}
@@ -1553,7 +1605,7 @@ int tracer_alloc_ops(struct snap_device* dev){
         struct tracing_ops* trops;
         trops = kmalloc(sizeof(struct tracing_ops), GFP_KERNEL);
 
-        LOG_DEBUG("%s", __func__);
+        LOG_ERROR(0,"%s", __func__);
 	if(!trops) {
 		LOG_ERROR(-ENOMEM, "error allocating tracing ops struct");
 		return -ENOMEM;
@@ -1631,13 +1683,13 @@ static int __tracer_should_reset_mrf(const struct snap_device* dev, snap_device_
 static void __tracer_destroy_tracing(struct snap_device *dev, snap_device_array_mut snap_devices)
 {
         if(dev->sd_orig_request_fn){
-                LOG_DEBUG("replacing make_request_fn if needed");
+                LOG_ERROR(0,"replacing make_request_fn if needed");
                 if(__tracer_should_reset_mrf(dev, snap_devices)){
-                        LOG_DEBUG("__tracer_should_reset_mrf is true");
+                        LOG_ERROR(0,"__tracer_should_reset_mrf is true");
 
                 if (!test_bit(ACTIVE, &dev->sd_state)) {
 				int ret = 0;
-				LOG_DEBUG("flushing bio requests");
+				LOG_ERROR(0,"flushing bio requests");
 
 				if (!test_bit(SNAPSHOT, &dev->sd_state)) {
 					ret = __tracer_setup_inc_cow_thread(dev, dev->sd_minor);
@@ -1738,12 +1790,15 @@ static int __tracer_setup_tracing(struct snap_device *dev, unsigned int minor, s
         minor_range_include(minor);
 
         // get the base block device's make_request_fn
-        LOG_DEBUG("getting the base block device's make_request_fn");
+        LOG_ERROR(0,"getting the base block device's make_request_fn");
 
 #ifndef USE_BDOPS_SUBMIT_BIO
+        LOG_ERROR(0,"Stage 1");
         ret = dattobd_find_orig_mrf(dev->sd_base_dev->bdev, &dev->sd_orig_request_fn, snap_devices);
-        if (ret)
+        if (ret) { 
+        	LOG_ERROR(0,"Stage 1.1 ");
                 goto error;
+	}
         ret = __tracer_transition_tracing(
                 dev,
                 dev->sd_base_dev->bdev,
@@ -1751,18 +1806,24 @@ static int __tracer_setup_tracing(struct snap_device *dev, unsigned int minor, s
                 &snap_devices[minor],
                 true);
 #else
+        LOG_ERROR(0,"Stage 2");
         if(!dev->sd_tracing_ops){
+        	LOG_ERROR(0,"Stage 3");
                 ret=find_orig_bdops(dev->sd_base_dev->bdev, &dev->bd_ops,&dev->sd_orig_request_fn, &dev->sd_tracing_ops, snap_devices);
-                if(ret) goto error;
+                if(ret) { 
+        		LOG_ERROR(0,"Stage 4");
+			goto error;
+		}
 
                 if(!dev->sd_tracing_ops){
-                        LOG_DEBUG("allocating block_device_operations with submit_bio replaced by our tracing function");
+                        LOG_ERROR(0,"allocating block_device_operations with submit_bio replaced by our tracing function");
                         ret=tracer_alloc_ops(dev);
                         if(ret){
+        			LOG_ERROR(0,"Stage 5");
                                 goto error;
                         }
                 }else{
-                        LOG_DEBUG("using already existing tracing_ops");
+                        LOG_ERROR(0,"using already existing tracing_ops");
                 }
 
                 ret = __tracer_transition_tracing(
@@ -1773,11 +1834,13 @@ static int __tracer_setup_tracing(struct snap_device *dev, unsigned int minor, s
                         true);
         }
 	else {
-		LOG_DEBUG("device with minor %i already has sd_tracing_ops", minor);
+		LOG_ERROR(0,"device with minor %i already has sd_tracing_ops", minor);
 	}
 #endif
-        if (ret)
+        if (ret) { 
+        	LOG_ERROR(0,"Stage 6");
                 goto error;
+	}
         return 0;
 
 error:
@@ -1807,7 +1870,7 @@ int __tracer_setup_unverified(struct snap_device *dev, unsigned int minor,
                               const char *bdev_path, const char *cow_path,
                               unsigned long cache_size, int is_snap, snap_device_array_mut snap_devices)
 {       
-        LOG_DEBUG("Enter __tracer_setup_unverified path %s", bdev_path);
+        LOG_ERROR(0,"Enter __tracer_setup_unverified path %s", bdev_path);
 
         if (is_snap)
                 set_bit(SNAPSHOT, &dev->sd_state);
@@ -1882,7 +1945,7 @@ int tracer_setup_active_snap(struct snap_device *dev, unsigned int minor,
 {
         int ret;
 
-        LOG_DEBUG("ENTER tracer_setup_active_snap");
+        LOG_ERROR(0,"ENTER tracer_setup_active_snap");
         set_bit(SNAPSHOT, &dev->sd_state);
         set_bit(ACTIVE, &dev->sd_state);
         clear_bit(UNVERIFIED, &dev->sd_state);
@@ -1927,6 +1990,47 @@ int tracer_setup_active_snap(struct snap_device *dev, unsigned int minor,
         ret = __tracer_setup_tracing(dev, minor, snap_devices);
         if (ret)
                 goto error;
+
+        return 0;
+
+error:
+        LOG_ERROR(ret, "error setting up tracer as active snapshot");
+        tracer_destroy(dev, snap_devices);
+        return ret;
+}
+
+int tracer_setup_passthrough(struct snap_device *dev, unsigned int minor, const char *bdev_path, 
+		snap_device_array_mut snap_devices) {
+	
+        int ret;
+
+        LOG_ERROR(0,"ENTER tracer_setup_active_snap");
+        set_bit(SNAPSHOT, &dev->sd_state);
+        set_bit(ACTIVE, &dev->sd_state);
+        clear_bit(UNVERIFIED, &dev->sd_state);
+
+        // setup base device
+        ret = __tracer_setup_base_dev(dev, bdev_path, snap_devices);
+        if (ret) { 
+        	LOG_ERROR(ret, "failure point 1");
+                goto error;
+	}
+
+#ifndef USE_BDOPS_SUBMIT_BIO
+        // retain an association between the original mrf and the block device
+        ret = mrf_get(dev->sd_base_dev->bdev->bd_disk, GET_BIO_REQUEST_TRACKING_PTR(dev->sd_base_dev->bdev));
+        if (ret) {
+        	LOG_ERROR(ret, "failure point 2");
+                goto error;
+	}
+#endif
+
+        // inject the tracing function
+        ret = __tracer_setup_tracing(dev, minor, snap_devices);
+        if (ret) {
+        	LOG_ERROR(ret, "failure point 3");
+                goto error;
+	}
 
         return 0;
 
@@ -2071,7 +2175,7 @@ int tracer_active_inc_to_snap(struct snap_device *old_dev, const char *cow_path,
         int ret;
         struct snap_device *dev;
 
-        LOG_DEBUG("ENTER tracer_active_inc_to_snap");
+        LOG_ERROR(0,"ENTER tracer_active_inc_to_snap");
 
         // allocate new tracer
         ret = tracer_alloc(&dev);
@@ -2207,7 +2311,7 @@ void __tracer_active_to_dormant(struct snap_device *dev)
 {
         int ret;
 
-        LOG_DEBUG("ENTER __tracer_active_to_dormant");
+        LOG_ERROR(0,"ENTER __tracer_active_to_dormant");
         // stop the cow thread
         __tracer_destroy_cow_thread(dev);
 
@@ -2245,7 +2349,7 @@ void __tracer_unverified_snap_to_active(struct snap_device *dev,
                         *rel_path = dev->sd_cow_path;
         unsigned long cache_size = dev->sd_cache_size;
 
-        LOG_DEBUG("ENTER __tracer_unverified_snap_to_active");
+        LOG_ERROR(0,"ENTER __tracer_unverified_snap_to_active");
         // remove tracing while we setup the struct
         __tracer_destroy_tracing(dev, snap_devices);
 
@@ -2341,7 +2445,7 @@ void __tracer_unverified_inc_to_active(struct snap_device *dev,
                         *rel_path = dev->sd_cow_path;
         unsigned long cache_size = dev->sd_cache_size;
 
-        LOG_DEBUG("ENTER %s", __func__);
+        LOG_ERROR(0,"ENTER %s", __func__);
 
         // remove tracing while we setup the struct
         __tracer_destroy_tracing(dev, snap_devices);
@@ -2429,7 +2533,7 @@ void __tracer_dormant_to_active(struct snap_device *dev,
         int ret;
         char *cow_path;
 
-        LOG_DEBUG("ENTER __tracer_dormant_to_active");
+        LOG_ERROR(0,"ENTER __tracer_dormant_to_active");
 
         // generate the full pathname
 
@@ -2475,7 +2579,7 @@ error:
 
 int tracer_expand_cow_file_no_check(struct snap_device *dev, uint64_t by_size_bytes){
         int ret;
-        LOG_DEBUG("ENTER tracer_expand_cow_file_no_check");
+        LOG_ERROR(0,"ENTER tracer_expand_cow_file_no_check");
         if(tracer_read_fail_state(dev)){
                 LOG_ERROR(-EBUSY, "cannot expand cow file for device in error state");
                 return -EBUSY;

@@ -58,6 +58,7 @@ MRF_RETURN_TYPE dattobd_snap_null_mrf(struct bio *bio){
 #endif
 
     dattobd_blk_mq_submit_bio(bio);
+    //submit_bio_noacct( bio);
 
 #ifdef HAVE_NONVOID_SUBMIT_BIO_1
     return exists_to_align_api_only;
@@ -103,6 +104,7 @@ int dattobd_call_mrf_real(struct snap_device *dev, struct bio *bio){
 int dattobd_call_mrf(make_request_fn *fn, struct request_queue *q,
                      struct bio *bio)
 {
+	//LOG_ERROR(0,"dattobd_call_mrf function pt is : %x", fn); 
         fn(bio);
         return 0;
 }

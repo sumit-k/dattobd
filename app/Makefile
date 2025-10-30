@@ -7,10 +7,10 @@ SOURCES = dbdctl.c
 .PHONY: shared static install-static install uninstall clean
 
 shared:
-	$(CC) $(CCFLAGS) -o $(BINARY_NAME) -L $(BASE_DIR)/lib $(SOURCES) -ldattobd
+	$(CC) $(CCFLAGS) -g -o $(BINARY_NAME) -L $(BASE_DIR)/lib $(SOURCES) -ldattobd
 
 static:
-	$(CC) $(CCFLAGS) -o $(BINARY_NAME) $(SOURCES) $(BASE_DIR)/lib/libdattobd.a
+	$(CC) $(CCFLAGS) -g -o $(BINARY_NAME) $(SOURCES) $(BASE_DIR)/lib/libdattobd.a
 
 install-static: static
 	mkdir -p $(INSTALLDIR)

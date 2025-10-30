@@ -588,6 +588,111 @@ static int get_free_minor(void)
         return (found ? i : -ENOENT);
 }
 
+
+static int find_empty_snap_device(struct snap_device **dev, unsigned int *minor, snap_device_array_mut devices)
+{
+	int ret = -ENOSPC; // Default to "No space left on device"
+	unsigned int i;
+	LOG_DEBUG("ENTER find_empty_snap_device");
+
+	// Iterate through the array to find a NULL (empty) slot.
+	for (i = 0; i < dattobd_max_snap_devices; i++) {
+		if (devices[i] == NULL) {
+			// Found an empty slot. Now allocate the main structure.
+			// tracer_alloc() is the correct public function for this.
+			ret = tracer_alloc(dev);
+			if (ret) {
+				// Allocation failed, break the loop.
+				break;
+			}
+
+			// Success! Set the output parameters and save the newly
+			// allocated device pointer in the global array.
+			*minor = i;
+			devices[i] = *dev;
+			ret = 0; // Signal success
+			break;   // Exit the loop
+		}
+	}
+
+	if (ret == -ENOSPC) {
+		LOG_ERROR(ret, "no empty snap device slots available");
+	}
+
+	return ret;
+}
+
+
+static int ioctl_setup_passthrough(void __user *arg)
+{
+	int ret;
+	struct snap_device *dev;
+	struct dattobd_create_snap_device ds;
+	snap_device_array_mut devices; // Variable to hold the locked array
+
+
+	LOG_ERROR(0, "ENTER ioctl_setup_passthrough");
+
+	if (copy_from_user(&ds, arg, sizeof(ds)))
+		return -EFAULT;
+
+	devices = get_snap_device_array_mut();
+
+	// find an empty slot
+	ret = find_empty_snap_device(&dev, &ds.minor, devices);
+	if (ret) {
+		put_snap_device_array_mut(devices);
+		return ret;
+	}
+
+	// Now, call the public function in tracer.c to do the actual setup work.
+	ret = tracer_setup_passthrough(dev, ds.minor, ds.bdev, devices);
+	if (ret) {
+		LOG_ERROR(ret, "tracer_setup_passthrough failed");
+		// Clean up the allocated structure and the slot on failure.
+		devices[ds.minor] = NULL; // Un-claim the slot
+		if (dev) 
+			kfree(dev);
+		put_snap_device_array_mut(devices);
+		return ret;
+	}
+
+	put_snap_device_array_mut(devices);
+	return 0;
+#if 0
+
+	// This is a simplified version of tracer_setup_active_snap
+	set_bit(PASSTHROUGH_LOGGING, &dev->sd_state); // Set our new state
+	set_bit(ACTIVE, &dev->sd_state); // Mark as active
+	clear_bit(UNVERIFIED, &dev->sd_state);
+
+	// Setup the base device to trace
+	ret = __tracer_setup_base_dev(dev, ds.bdev, get_snap_device_array());
+	if (ret)
+		goto error;
+
+	// Retain an association between the original mrf and the block device
+	ret = mrf_get(dev->sd_base_dev->bdev->bd_disk, GET_BIO_REQUEST_TRACKING_PTR(dev->sd_base_dev->bdev));
+	if (ret)
+		goto error;
+
+	// Inject the tracing function into the I/O path
+	ret = __tracer_setup_tracing(dev, ds.minor, get_snap_device_array_mut());
+	if (ret)
+		goto error;
+
+	return 0;
+
+error:
+	LOG_ERROR(ret, "error setting up passthrough tracer");
+	tracer_destroy(dev, get_snap_device_array_mut());
+	kfree(dev);
+	return ret;
+#endif
+}
+
+
+
 /**
  * ctrl_ioctl() - Dispatches the supplied IOCTL command to the appropriate
  *                handler function(s).
@@ -792,6 +897,12 @@ long ctrl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
                 }
 
                 break;
+
+	// new option for passthrough
+	case IOCTL_SETUP_PASSTHROUGH:
+		LOG_ERROR(0, "Start of ioctl_setup_passthrough");
+		ret = ioctl_setup_passthrough((void __user *)arg);
+		break;
         default:
                 ret = -EINVAL;
                 LOG_ERROR(ret, "invalid ioctl called");

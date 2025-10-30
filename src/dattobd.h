@@ -27,6 +27,12 @@ struct setup_params {
         unsigned int minor; // requested minor number of the device
 };
 
+
+struct dattobd_create_snap_device {
+        char *bdev; // name of block device to snapshot
+        unsigned int minor; // requested minor number of the device
+};
+
 struct reload_params {
         char *bdev; // name of block device to snapshot
         char *cow; // name of cow file for snapshot
@@ -122,6 +128,8 @@ struct dattobd_info {
         _IOW(DATTO_IOCTL_MAGIC, 10, struct expand_cow_file_params) // in: see above
 #define IOCTL_RECONFIGURE_AUTO_EXPAND                                          \
         _IOW(DATTO_IOCTL_MAGIC, 11, struct reconfigure_auto_expand_params) 
+#define IOCTL_SETUP_PASSTHROUGH                                          \
+        _IOW(DATTO_IOCTL_MAGIC, 12, struct dattobd_create_snap_device) 
                                                               // in: see above
 
 #endif /* DATTOBD_H_ */

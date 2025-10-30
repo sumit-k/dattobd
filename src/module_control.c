@@ -18,6 +18,11 @@
 #include "ftrace_hooking.h"
 
 // current lowest supported kernel = 2.6.18
+#include <linux/vmalloc.h>
+#include <linux/cdev.h>
+#include <linux/atomic.h>
+#include <linux/mutex.h>
+#include <linux/mm.h>
 
 // basic information
 MODULE_LICENSE("GPL");
@@ -25,13 +30,27 @@ MODULE_AUTHOR("Tom Caputi");
 MODULE_DESCRIPTION("Kernel module for supporting block device snapshots and "
                    "incremental backups.");
 MODULE_VERSION(DATTOBD_VERSION);
+MODULE_SOFTDEP("pre: libcrc32c");
 
 #define DATTOBD_DEFAULT_SNAP_DEVICES 24
 #define DATTOBD_MAX_SNAP_DEVICES 255
+#define LOG_BUFFER_SIZE (16 * 1024 * 1024)
+#define METADATA_AREA_SIZE 64
+
+//Match with userspace control program
+#define IOCTL_MAGIC 'k'
+#define IOCTL_SETUP_BUFFER _IO(IOCTL_MAGIC, 1)
+#define IOCTL_TEARDOWN_BUFFER _IO(IOCTL_MAGIC, 2)
 
 unsigned int highest_minor;
 unsigned int lowest_minor;
 int major;
+
+#define LOGGING_PREFIX "dattobd-logger"
+#define CTL_DEVICE_NAME "dattobd_log_ctl"
+#define CLASS_NAME "dattobd_log_class"
+
+
 
 /*
  * Global module parameters
@@ -64,6 +83,18 @@ MODULE_PARM_DESC(max_snap_devices, "maximum number of tracers available");
 module_param_named(debug, dattobd_debug, int, S_IRUGO | S_IWUSR);
 MODULE_PARM_DESC(debug, "enables debug logging");
 
+char *log_buffer;
+u64 commit_offset;
+atomic64_t io_seq_counter;
+DEFINE_SPINLOCK(buffer_lock);
+static dev_t ctl_dev_num;
+static struct cdev ctl_cdev;
+static struct class *my_class;
+static DEFINE_MUTEX(setup_mutex);
+
+unsigned int highest_minor;
+unsigned int lowest_minor;
+int major;
 static struct proc_dir_entry *info_proc;
 
 static const struct file_operations snap_control_fops = {
@@ -79,6 +110,42 @@ static struct miscdevice snap_control_device = {
         .name = CONTROL_DEVICE_NAME,
         .fops = &snap_control_fops,
 };
+
+static int ctl_open(struct inode *inode, struct file *filp);
+static int ctl_release(struct inode *inode, struct file *filp);
+static int my_mmap(struct file *filp, struct vm_area_struct *vma);
+static long ctl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
+static vm_fault_t ctl_fault(struct vm_fault *vmf);
+
+static const struct vm_operations_struct ctl_vm_ops = { .fault = ctl_fault, };
+static const struct file_operations ctl_fops = {
+	.owner = THIS_MODULE,
+	.open = ctl_open,
+	.release = ctl_release,
+	.unlocked_ioctl = ctl_ioctl,
+	.mmap = my_mmap,
+};
+
+static void unregister_logger_control_interface(void)
+{
+	pr_info(LOGGING_PREFIX ": cleaning up control plane.\n");
+	if (!IS_ERR_OR_NULL(my_class)) {
+		cdev_del(&ctl_cdev);
+		device_destroy(my_class, ctl_dev_num);
+		class_destroy(my_class);
+	}
+	if (ctl_dev_num) {
+		unregister_chrdev_region(ctl_dev_num, 1);
+	}
+	if (log_buffer) {
+		vfree(log_buffer);
+		log_buffer = NULL;
+	}
+}
+
+
+
+
 
 #ifndef HAVE_PROC_CREATE
 //#if LINUX_VERSION_CODE < KERNEL_VERSION(2,6,25)
@@ -149,6 +216,7 @@ static void agent_exit(void)
 {
         LOG_DEBUG("module exit");
 
+        unregister_logger_control_interface();
         //restore_system_call_table();
 
         unregister_ftrace_hooks();
@@ -185,6 +253,49 @@ static void calc_max_snap_devices_and_init_minor_range(void)
 
         highest_minor = 0;
         lowest_minor = dattobd_max_snap_devices - 1;
+}
+
+static int register_logger_control_interface(void)
+{
+	int result = 0;
+	pr_info(LOGGING_PREFIX ": initializing control plane.\n");
+
+	result = alloc_chrdev_region(&ctl_dev_num, 0, 1, CTL_DEVICE_NAME);
+	if (result < 0) {
+		pr_err(LOGGING_PREFIX ": alloc_chrdev_region failed\n");
+		return result;
+	}
+
+	my_class = class_create(CLASS_NAME);
+	if (IS_ERR(my_class)) {
+		result = PTR_ERR(my_class);
+		unregister_chrdev_region(ctl_dev_num, 1);
+		ctl_dev_num = 0;
+		return result;
+	}
+
+	if (device_create(my_class, NULL, ctl_dev_num, NULL, CTL_DEVICE_NAME) == NULL) {
+		result = -EINVAL;
+		class_destroy(my_class);
+		my_class = NULL;
+		unregister_chrdev_region(ctl_dev_num, 1);
+		ctl_dev_num = 0;
+		return result;
+	}
+
+	cdev_init(&ctl_cdev, &ctl_fops);
+	result = cdev_add(&ctl_cdev, ctl_dev_num, 1);
+	if (result < 0) {
+		pr_err(LOGGING_PREFIX ": cdev_add failed\n");
+		device_destroy(my_class, ctl_dev_num);
+		class_destroy(my_class);
+		my_class = NULL;
+		unregister_chrdev_region(ctl_dev_num, 1);
+		ctl_dev_num = 0;
+		return result;
+	}
+
+	return 0; // Success
 }
 
 /**
@@ -266,6 +377,12 @@ static int __init agent_init(void)
         mrf_tracking_init();
 #endif
 
+        ret = register_logger_control_interface();
+        if (ret) {
+                LOG_ERROR(ret, "error registering logger control device");
+                goto error; // The agent_exit will handle partial cleanup
+        }
+
         calc_max_snap_devices_and_init_minor_range();
 
         ret = register_blkdev_and_get_major_number();
@@ -305,3 +422,60 @@ error:
         return ret;
 }
 module_init(agent_init);
+
+
+static int ctl_open(struct inode *inode, struct file *filp) {
+	if (!try_module_get(THIS_MODULE)) return -ENODEV;
+	return 0;
+}
+
+static int ctl_release(struct inode *inode, struct file *filp) {
+	module_put(THIS_MODULE);
+	return 0;
+}
+
+static long ctl_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) {
+	int ret = 0;
+	mutex_lock(&setup_mutex);
+	switch (cmd) {
+	case IOCTL_SETUP_BUFFER:
+		if (log_buffer) { ret = -EEXIST; goto out; }
+		log_buffer = vmalloc(LOG_BUFFER_SIZE);
+		if (!log_buffer) { ret = -ENOMEM; goto out; }
+		commit_offset = METADATA_AREA_SIZE;
+		*(u64 *)log_buffer = commit_offset;
+		atomic64_set(&io_seq_counter, 0);
+		pr_info(LOGGING_PREFIX ": shared buffer created via ioctl.\n");
+		break;
+	case IOCTL_TEARDOWN_BUFFER:
+		if (!log_buffer) { ret = -ENOENT; goto out; }
+		vfree(log_buffer);
+		log_buffer = NULL;
+		pr_info(LOGGING_PREFIX ": shared buffer destroyed via ioctl.\n");
+		break;
+	default: ret = -EINVAL;
+	}
+out:
+	mutex_unlock(&setup_mutex);
+	return ret;
+}
+
+static vm_fault_t ctl_fault(struct vm_fault *vmf) {
+	struct page *page;
+	unsigned long offset = vmf->pgoff << PAGE_SHIFT;
+	if (offset >= LOG_BUFFER_SIZE) return VM_FAULT_SIGBUS;
+	page = vmalloc_to_page(log_buffer + offset);
+	if (!page) return VM_FAULT_SIGBUS;
+	get_page(page);
+	vmf->page = page;
+	return 0;
+}
+
+static int my_mmap(struct file *filp, struct vm_area_struct *vma) {
+	if (!log_buffer) return -ENODEV;
+	vma->vm_ops = &ctl_vm_ops;
+	vm_flags_set(vma, VM_IO | VM_MIXEDMAP);
+	return 0;
+}
+
+
